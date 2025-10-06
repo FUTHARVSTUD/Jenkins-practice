@@ -1,0 +1,78 @@
+- hosts: web
+  become: yes
+  tasks:
+    - name: Install Node.js and Nginx
+      dnf:
+        name:
+          - nodejs
+          - pnpm
+          - nginx
+        state: present
+        update_cache: yes
+
+    - name: Start and enable Nginx
+      service:
+        name: nginx
+        state: started
+        enabled: yes
+
+    - name: Compress Next.js app into a tarball on the control machine
+      local_action:
+        module: command
+        args:
+          cmd: tar -czf next-app.tar.gz .
+      run_once: yes
+
+    - name: Upload Next.js app tarball to the target machine
+      copy:
+        src: next-app.tar.gz
+        dest: /home/ec2-user/next-app.tar.gz
+
+    - name: Extract Next.js app tarball on the target machine
+      command:
+        cmd: tar -xzf next-app.tar.gz -C /home/ec2-user/
+      args:
+        chdir: /home/ec2-user/
+
+    - name: Install dependencies
+      npm:
+        path: /home/ec2-user/next-app
+        production: yes
+
+    - name: Build Next.js app
+      command: pnpm run build
+      args:
+        chdir: /home/ec2-user/next-app
+
+    - name: Start Next.js app with PM2
+      npm:
+        name: pm2
+        global: yes
+    - command: pm2 start pnpm --name "nextapp" -- run start
+      args:
+        chdir: /home/ec2-user/next-app
+
+    - name: Configure Nginx reverse proxy
+      copy:
+        dest: /etc/nginx/conf.d/nextapp.conf
+        content: |
+          server {
+            listen 80;
+            server_name _;
+
+            location / {
+              proxy_pass http://localhost:3000;
+              proxy_http_version 1.1;
+              proxy_set_header Upgrade $http_upgrade;
+              proxy_set_header Connection 'upgrade';
+              proxy_set_header Host $host;
+              proxy_cache_bypass $http_upgrade;
+            }
+          }
+      notify: Restart Nginx
+
+  handlers:
+    - name: Restart Nginx
+      service:
+        name: nginx
+        state: restarted
